@@ -223,6 +223,27 @@ def test_unchanged_ranking(num_positives: int, documents: list[str]) -> None:
     assert results == pytest.approx({**expected, **{f"base_{key}": value for key, value in expected.items()}})
 
 
+@pytest.mark.parametrize("ranked_first", [True, False])
+def test_partial_baseline_does_not_report_reranking_delta(
+    ranked_first: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    ranked = {"query": "ranked", "documents": ["p1", "n1"], "positive": ["p1"]}
+    unranked = {"query": "unranked", "negative": ["n2"], "positive": ["p2"]}
+    scores = {"p1": 2.0, "n1": 1.0, "p2": 1.0, "n2": 2.0}
+    model = Mock()
+    model.predict.side_effect = lambda pairs, **kwargs: np.array([scores[doc] for _, doc in pairs])
+    evaluator = CrossEncoderRerankingEvaluator([ranked, unranked] if ranked_first else [unranked, ranked], at_k=1)
+
+    with caplog.at_level("INFO"):
+        metrics = evaluator(model)
+
+    reranked_metrics = {"map": 0.75, "mrr@1": 0.5, "ndcg@1": 0.5}
+    assert metrics == {**reranked_metrics, "base_map": 1.0, "base_mrr@1": 1.0, "base_ndcg@1": 1.0}
+    model.model_card_data.set_evaluation_metrics.assert_called_once_with(evaluator, reranked_metrics, -1, -1)
+    assert "Baseline metrics cover 1 of 2 queries" in caplog.text
+    assert "Base  -> Reranked" not in caplog.text
+
+
 def test_missing_positives_with_tied_scores() -> None:
     samples = [{"query": "q", "positive": ["p1", "p2"], "documents": ["p1", "n1"]}]
     model = Mock()

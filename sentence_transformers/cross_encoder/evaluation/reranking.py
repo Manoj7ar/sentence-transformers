@@ -31,6 +31,9 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
     as well as the performance before reranking. This can be useful to measure the improvement of the reranking on
     top of a first-stage retrieval (e.g. a SentenceTransformer model).
 
+    For mixed samples, baseline metrics cover only queries with ``documents``, while reranking metrics cover all
+    queries. Improvement deltas are only reported when the baseline covers every query.
+
     Note that the maximum score is 1.0 by default, because all positive documents are included in the ranking. This
     can be toggled off by using samples with ``documents`` instead of ``negative``, i.e. ranked lists of all documents
     including the positive ones, together with ``always_rerank_positives=False``. ``always_rerank_positives=False`` only
@@ -253,13 +256,12 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
             f"mrr@{self.at_k}": mean_mrr,
             f"ndcg@{self.at_k}": mean_ndcg,
         }
-        model_card_metrics = metrics
-
         logger.info(
             f"Queries: {num_queries}\t"
             f"Positives: Min {np.min(num_positives):.1f}, Mean {np.mean(num_positives):.1f}, Max {np.max(num_positives):.1f}\t"
             f"Negatives: Min {np.min(num_negatives):.1f}, Mean {np.mean(num_negatives):.1f}, Max {np.max(num_negatives):.1f}"
         )
+        base_metrics = {}
         if base_mrr_scores:
             mean_base_mrr = np.mean(base_mrr_scores)
             mean_base_ndcg = np.mean(base_ndcg_scores)
@@ -269,6 +271,7 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
                 f"base_mrr@{self.at_k}": mean_base_mrr,
                 f"base_ndcg@{self.at_k}": mean_base_ndcg,
             }
+        if base_metrics and len(base_mrr_scores) == num_queries:
             logger.info(f"{' ' * len(str(self.at_k))}       Base  -> Reranked")
             logger.info(f"MAP:{' ' * len(str(self.at_k))}   {mean_base_ap * 100:.2f} -> {mean_ap * 100:.2f}")
             logger.info(f"MRR@{self.at_k}:  {mean_base_mrr * 100:.2f} -> {mean_mrr * 100:.2f}")
@@ -279,15 +282,17 @@ class CrossEncoderRerankingEvaluator(BaseEvaluator):
                 f"mrr@{self.at_k}": f"{mean_mrr:.4f} ({mean_mrr - mean_base_mrr:+.4f})",
                 f"ndcg@{self.at_k}": f"{mean_ndcg:.4f} ({mean_ndcg - mean_base_ndcg:+.4f})",
             }
-            metrics.update(base_metrics)
         else:
+            if base_metrics:
+                logger.info(f"Baseline metrics cover {len(base_mrr_scores)} of {num_queries} queries: {base_metrics}")
             logger.info(f"MAP:{' ' * len(str(self.at_k))}   {mean_ap * 100:.2f}")
             logger.info(f"MRR@{self.at_k}:  {mean_mrr * 100:.2f}")
             logger.info(f"NDCG@{self.at_k}: {mean_ndcg * 100:.2f}")
+            model_card_metrics = metrics
 
         model_card_metrics = self.prefix_name_to_metrics(model_card_metrics, self.name)
         self.store_metrics_in_model_card_data(model, model_card_metrics, epoch, steps)
-        metrics = self.prefix_name_to_metrics(metrics, self.name)
+        metrics = self.prefix_name_to_metrics({**metrics, **base_metrics}, self.name)
 
         if output_path is not None and self.write_csv:
             self._write_csv_row(output_path, [epoch, steps, mean_ap, mean_mrr, mean_ndcg])
